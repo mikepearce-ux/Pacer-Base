@@ -50,8 +50,20 @@ With `ANTHROPIC_API_KEY` set, the service runs Claude itself (`pacer_base/brain.
 - **Connect:** every new or changed entry (title, summary or detail changed) is read against up to 30 related existing entries. It gets links with a relation and reason, cleaned tags, the people, tests, products and competitors it mentions, and flags for contradictions, risks, opportunities and loose ends. Low effort, structured output.
 - **Picture:** once a client's entries are all connected, and every night between 2am and 6am UK, it rewrites that client's picture from the previous one plus what's new: where things stand, what's working, threads to watch, risks and contradictions, competitors, opportunities, questions for the client. High effort.
 - Shown in `get_client_context` (picture and open flags) and `get_entry` (connected entries, mentions), always labelled as Pacer Base's own analysis. It never changes the profile; that still goes through approval.
+- **Flags** carry a severity (act this week, worth knowing, minor). When a client has more than six open, a triage pass merges repeats and keeps the few that matter; five show in the context. People dismiss a flag with `dismiss_flag` (or `POST /api/clients/<client>/flags/<id>/dismiss`), and dismissed flags are fed back so they aren't raised again.
+- **If the API stops working** (out of credit, key refused, rate limit) the brain stops after the first failure, records why, and tries again after a pause (an hour for billing), instead of failing on every entry every five minutes. `pacer-base brain --run` tries straight away.
 - **Spend** is metered per call in `brain_usage` and stops at `brain_monthly_budget_usd` (setting, default 150). `brain_enabled` (setting) turns it off. `pacer-base brain` shows spend, backlog and picture dates; `pacer-base brain --run` / `--picture` runs a pass now.
 - Requests use the server-side refusal fallback, a cached system prompt, and treat all entry text as data.
+
+## Health
+
+`pacer-base health`, the `get_health` connector tool and `GET /api/health/report` answer "is Pacer Base being kept up to date?":
+
+- a client source (Slack, meetings, Drive, Monday, Intelligems, a competitor) that hasn't been read for more than four days, or never (sources whose role says "dormant" are ignored);
+- profile changes waiting more than three days for approval;
+- the brain stopped (and why), switched off, or near its monthly budget.
+
+A client's own problems also show at the top of `get_client_context` ("Check before relying on this"), so Claude tells people when what it's reading may be stale. Set `PACER_BASE_ALERT_WEBHOOK` to a Slack incoming webhook to have the report posted on weekday mornings (8 to 11am UK, once a day) while anything is wrong; when everything is healthy it posts nothing.
 
 ## How Claude uses it
 
@@ -245,6 +257,8 @@ Two habits make most of this automatic: save client docs in the client's folder 
 | `propose_profile_change` | write | Suggest a new section text for approval; `logged_by` names the person |
 | `attach_review_message` | write | Record where an approval request was posted |
 | `mark_source_checked` | write | Record how far a source has been read (listed sources only) |
+| `get_health` | read | Stale sources, slow approvals and whether the analysis is running |
+| `dismiss_flag` | write | Dismiss one of Pacer Base's flags so it isn't raised again |
 | `decide_proposal` | approve | Apply or reject a waiting change, for a named approver |
 | `update_profile_section` | approve | Replace a section directly |
 

@@ -41,8 +41,10 @@ Anything under **Waiting for approval** is unconfirmed: mention it as "suggested
 
 Pacer Base runs its own analysis on everything logged (Claude, inside the service):
 - **The picture** at the top of `get_client_context`: where things stand, what's working, threads to watch, risks and contradictions, competitors, opportunities, and questions to raise with the client. Rebuilt every night from the previous picture plus what's new, so it builds up over time.
-- **Open flags**: contradictions between sources, risks, opportunities and loose ends (a promise with no follow-up).
+- **Open flags**: contradictions between sources, risks, opportunities and loose ends (a promise with no follow-up). At most five show, most important first ("act this week", "worth knowing", "minor"), each with an id like `[F12]`. When the person says a flag is wrong, done or not worth tracking, call `dismiss_flag` with the number and their reason: it goes away and isn't raised again.
 - **Connected entries** in `get_entry`: the other entries it relates to and why (same test, result of, follows up, contradicts, competitor move).
+
+**If the context starts with "Check before relying on this"**, some of the client's sources haven't been read lately, or the analysis has stopped. Tell the person which, and check those sources directly (Slack, Monday, the competitor's site) before answering. "Is Pacer Base up to date?" → `get_health`.
 
 Start from these for call prep and "what's going on with X": they're the fastest way to the whole story. They're analysis, not approved fact: check the entries they cite before quoting a figure, and say "Pacer Base's read is..." when you pass one on.
 

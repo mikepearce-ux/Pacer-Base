@@ -94,6 +94,14 @@ CONTROL_MIGRATIONS: list[str] = [
     );
     CREATE INDEX brain_usage_at_idx ON brain_usage (at);
     """,
+    # small bits of state the service keeps for itself (brain pause, last alert)
+    """
+    CREATE TABLE service_state (
+        key         text PRIMARY KEY,
+        value       jsonb NOT NULL,
+        updated_at  timestamptz NOT NULL DEFAULT now()
+    );
+    """,
 ]
 
 CLIENT_MIGRATIONS: list[str] = [
@@ -250,5 +258,12 @@ CLIENT_MIGRATIONS: list[str] = [
         entries_seen  bigint NOT NULL DEFAULT 0,
         updated_at    timestamptz NOT NULL DEFAULT now()
     );
+    """,
+    # 4: flags get a severity, a triage pass, and can be dismissed by people
+    """
+    ALTER TABLE brain_flags ADD COLUMN severity smallint NOT NULL DEFAULT 2;
+    ALTER TABLE brain_flags ADD COLUMN triaged_at timestamptz;
+    ALTER TABLE brain_flags ADD COLUMN dismissed_by text;
+    ALTER TABLE brain_flags ADD COLUMN dismiss_reason text;
     """,
 ]

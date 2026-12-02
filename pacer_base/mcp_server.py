@@ -11,7 +11,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 from pydantic import Field, ValidationError
 
-from . import brain, render, store
+from . import brain, health, render, store
 from .auth import PRINCIPAL_KEY, Principal
 from .db import Database
 from .models import KINDS, PROFILE_SECTIONS, DecisionIn, EntryIn, Kind, ProfileSection, ProposalIn, RelatedLink, System
@@ -52,7 +52,13 @@ Pacer Base also reasons for itself: it connects each new entry to related ones (
 under "Connected entries" in get_entry), raises flags (contradictions, risks,
 opportunities, loose ends) and keeps a running "picture" of each client, shown at the
 top of get_client_context. Use them to see the whole story quickly, but treat them as
-analysis: check the entries they cite before relying on a point.
+analysis: check the entries they cite before relying on a point. Flags are ranked
+(act this week, worth knowing, minor) and capped at the few that matter; when someone
+says a flag is wrong or dealt with, call dismiss_flag so it isn't raised again.
+
+If get_client_context starts with "Check before relying on this", some sources haven't
+been read lately or the analysis has stopped: tell the person, and check those sources
+directly. get_health shows the same for every client.
 
 Competitors: each client's profile has a Competitors section (who they are, positioning,
 price points, strengths) and its Where to look lists them (system `competitor`). Log what a
@@ -114,7 +120,7 @@ def _actor(who, logged_by: str | None) -> str:
     return f"{name} (via {who.label})"
 
 
-def build_mcp(db: Database) -> MCPServer:
+def build_mcp(db: Database, analyst: Any = None) -> MCPServer:
     mcp = MCPServer(
         name="pacer-base",
         title="Pacer Base",
@@ -174,8 +180,39 @@ def build_mcp(db: Database) -> MCPServer:
             sources = await store.list_sources(conn)
             pending = await store.list_proposals(conn, "pending")
             picture = await brain.get_picture(conn)
-            flags = await brain.open_flags(conn, limit=8)
-        return render.client_context(c, profile, entries, stats, sources, pending, picture, flags)
+            flags = await brain.open_flags(conn, limit=brain.SHOWN_FLAGS)
+            warnings = await health.client_problems(conn)
+        if analyst is not None and analyst.configured and (pause := await analyst.paused()):
+            warnings.append(f"Pacer Base's own analysis (picture, flags, connections) has been stopped: {pause['reason']}.")
+        return render.client_context(c, profile, entries, stats, sources, pending, picture, flags, warnings)
+
+    @mcp.tool(annotations=READ, structured_output=False)
+    async def get_health(ctx: Context) -> str:
+        """Is Pacer Base up to date? Which clients' sources haven't been read lately, profile
+        changes waiting too long for approval, and whether its own analysis is running.
+        Use when asked "is Pacer Base working/up to date?", and in the daily round-up."""
+        who = _principal(ctx)
+        if analyst is None:
+            return "Health isn't available on this server."
+        return health.render(await health.report(db, analyst, who.allowed))
+
+    @mcp.tool(annotations=WRITE, structured_output=False)
+    async def dismiss_flag(
+        client: ClientRef,
+        flag_id: Annotated[int, Field(description="The number after F in the flag, e.g. 12 for [F12]")],
+        ctx: Context,
+        reason: Annotated[str, Field(description="Why: 'done', 'not true: ...', 'not important'. Pacer Base won't raise it again.")] = "",
+        logged_by: Annotated[str | None, Field(description="The name of the person you're working with in this chat")] = None,
+    ) -> str:
+        """Dismiss one of Pacer Base's open flags because it's wrong, dealt with or not worth
+        tracking. It disappears from the client's context and isn't raised again."""
+        who, c = await client_for(ctx, client, "write")
+        try:
+            async with db.client(c["db_name"]) as conn:
+                row = await brain.dismiss_flag(conn, flag_id, _actor(who, logged_by), reason)
+        except store.NotFound as exc:
+            raise ToolError(f"{exc} for {c['name']}") from exc
+        return f"Dismissed F{row['id']} for {c['name']}: {row['text']}"
 
     @mcp.tool(annotations=READ, structured_output=False)
     async def search_client_context(

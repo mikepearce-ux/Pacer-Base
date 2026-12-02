@@ -25,6 +25,8 @@ class Settings:
     # Pacer Base's own analysis (the brain). Off without a key.
     anthropic_api_key: str = ""
     brain_model: str = "claude-opus-5-5"
+    # Slack incoming webhook for the weekday health alert (optional).
+    alert_webhook: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -43,4 +45,5 @@ class Settings:
             attention_lab_token=os.environ.get("ATTENTION_LAB_TOKEN", ""),
             anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", ""),
             brain_model=os.environ.get("PACER_BASE_BRAIN_MODEL", "claude-opus-5-5"),
+            alert_webhook=os.environ.get("PACER_BASE_ALERT_WEBHOOK", ""),
         )

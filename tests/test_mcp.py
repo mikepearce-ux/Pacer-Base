@@ -26,6 +26,8 @@ TOOLS = {
     "update_profile_section",
     "get_sync_plan",
     "mark_source_checked",
+    "get_health",
+    "dismiss_flag",
 }
 
 

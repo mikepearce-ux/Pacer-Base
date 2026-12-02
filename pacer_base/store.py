@@ -519,6 +519,25 @@ async def stats(conn: psycopg.AsyncConnection) -> dict:
 SOURCE_COLUMNS = "id, system, ref, name, url, role, notes"
 
 
+async def get_state(db: Database, key: str) -> dict | None:
+    """A small piece of state the service keeps for itself (e.g. why the brain is paused)."""
+    async with db.control.connection() as conn:
+        row = await (await conn.execute("SELECT value FROM service_state WHERE key = %s", (key,))).fetchone()
+    return row["value"] if row else None
+
+
+async def set_state(db: Database, key: str, value: dict | None) -> None:
+    async with db.control.connection() as conn:
+        if value is None:
+            await conn.execute("DELETE FROM service_state WHERE key = %s", (key,))
+        else:
+            await conn.execute(
+                "INSERT INTO service_state (key, value) VALUES (%s, %s)"
+                " ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()",
+                (key, Jsonb(value)),
+            )
+
+
 async def list_sources(conn: psycopg.AsyncConnection) -> list[dict]:
     return await (await conn.execute(f"SELECT {SOURCE_COLUMNS} FROM sources ORDER BY system, id")).fetchall()
 

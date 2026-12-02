@@ -222,11 +222,21 @@ def cmd_brain(args: argparse.Namespace) -> int:
     if args.run or args.picture:
         print("Ran:", json.dumps(api.ok("POST", "/api/brain/run" + ("?picture=true" if args.picture else ""))))
     st = api.ok("GET", "/api/brain/status")
+    if st.get("paused"):
+        print(f"STOPPED since {st['paused']['since'][:16]}: {st['paused']['reason']}")
     print(f"Brain: {'on' if st['configured'] and st['enabled'] else 'off'} · model {st['model']}"
           f" · this month ${st['month_spend_usd']} of ${st['monthly_budget_usd']}")
     for slug, b in st["clients"].items():
         print(f"  {slug:<20} waiting {b['waiting_to_connect']:>4} · flags {b['open_flags']:>3} · picture {b['picture_updated'] or 'none yet'}")
     return 0
+
+
+def cmd_health(args: argparse.Namespace) -> int:
+    from . import health
+
+    rep = _api(args).ok("GET", "/api/health/report")
+    print(health.render(rep))
+    return 0 if rep["healthy"] else 1
 
 
 def cmd_tokens(args: argparse.Namespace) -> int:
@@ -294,6 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_add_token)
 
     api_parser("tokens", "List tokens (admin)").set_defaults(fn=cmd_tokens)
+    api_parser("health", "Is Pacer Base up to date? Stale sources, slow approvals, analysis status").set_defaults(fn=cmd_health)
     s = api_parser("brain", "Pacer Base's own analysis: spend, backlog, pictures (admin)")
     s.add_argument("--run", action="store_true", help="Run one pass now (connect waiting entries)")
     s.add_argument("--picture", action="store_true", help="Run one pass and rebuild every picture now")

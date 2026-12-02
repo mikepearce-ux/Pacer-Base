@@ -162,6 +162,7 @@ def client_context(
     pending: list[dict] | None = None,
     picture: dict | None = None,
     flags: list[dict] | None = None,
+    warnings: list[str] | None = None,
 ) -> str:
     counts = ", ".join(f"{n} {k}" for k, n in stats["by_kind"].items()) or "none yet"
     header = [
@@ -172,6 +173,15 @@ def client_context(
         + (f" · domains: {', '.join(client['domains'])}" if client["domains"] else ""),
         f"Entries: {stats['entries']} ({counts}) · last updated "
         + (_date(stats["last_updated"]) if stats["last_updated"] else "never"),
+    ]
+    if warnings:
+        header += [
+            "",
+            "## Check before relying on this (may be out of date)",
+            *[f"- {w}" for w in warnings],
+            "_Say so if you use anything these cover, and look at the source directly._",
+        ]
+    header += [
         "",
         "## Profile",
         profile_block(profile),
@@ -191,10 +201,12 @@ def client_context(
             _clip_picture(picture["content"]),
         ]
     if flags:
-        header += ["", "## Open flags (Pacer Base's own analysis)"] + [
-            f"- {f['kind']}: {f['text']}" + (f" ({', '.join('#' + str(i) for i in f['entry_ids'])})" if f["entry_ids"] else "")
+        marks = {3: "act this week", 2: "worth knowing", 1: "minor"}
+        header += ["", "## Open flags (Pacer Base's own analysis, most important first)"] + [
+            f"- [F{f['id']}] {marks.get(f.get('severity', 2), 'worth knowing')} · {f['kind'].replace('_', ' ')}: {f['text']}"
+            + (f" ({', '.join('#' + str(i) for i in f['entry_ids'])})" if f["entry_ids"] else "")
             for f in flags
-        ]
+        ] + ["_If a flag is wrong or dealt with, dismiss it with dismiss_flag so it isn't raised again._"]
     header += [
         "",
         "## Where to look",

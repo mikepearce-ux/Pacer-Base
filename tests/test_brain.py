@@ -149,3 +149,84 @@ def test_brain_off_without_a_key(api):
     r = api.post("/api/brain/run", headers=admin_headers())
     assert r.status_code == 409
     assert api.get("/api/brain/status", headers=admin_headers()).json()["configured"] is False
+
+
+def test_pauses_on_a_billing_error_instead_of_hammering(brain_api):
+    import anthropic
+    import httpx
+
+    _setup(brain_api)
+    fake = brain_api.fake.messages
+    real_create = fake.create
+
+    async def out_of_credit(**kw):
+        fake.calls.append(kw)
+        resp = httpx.Response(400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+        raise anthropic.BadRequestError(
+            "Your credit balance is too low to access the Anthropic API.", response=resp,
+            body={"error": {"message": "Your credit balance is too low to access the Anthropic API."}})
+
+    fake.create = out_of_credit
+    r = brain_api.post("/api/brain/run", headers=admin_headers()).json()
+    assert "out of credit" in r["paused"] and len(fake.calls) == 1  # stopped after the first failure
+    status = brain_api.get("/api/brain/status", headers=admin_headers()).json()
+    assert "out of credit" in status["paused"]["reason"]
+
+    import asyncio
+    brain = brain_api.app.state.brain
+    # The background loop does nothing while paused...
+    result = brain_api.portal.call(brain.tick) if hasattr(brain_api, "portal") else asyncio.run(brain.tick())
+    assert "paused" in result and len(fake.calls) == 1
+    # ...health says so...
+    health = brain_api.get("/api/health/report", headers=admin_headers()).json()
+    assert not health["healthy"] and any("out of credit" in p for p in health["service"])
+    # ...and a manual run after topping up clears it.
+    fake.create = real_create
+    r = brain_api.post("/api/brain/run", headers=admin_headers()).json()
+    assert r["connected"] == 2 and "paused" not in r
+    assert brain_api.get("/api/brain/status", headers=admin_headers()).json()["paused"] is None
+
+
+def test_flags_are_ranked_merged_and_can_be_dismissed(brain_api):
+    tok, a, b = _setup(brain_api)
+    fake = brain_api.fake.messages
+    brain_api.post("/api/brain/run", headers=admin_headers())
+
+    import asyncio
+    from pacer_base import brain as brain_mod, store
+
+    async def seed_and_triage():
+        db = brain_api.app.state.db
+        c = await store.resolve_client(db, "acme", None)
+        async with db.client(c["db_name"]) as conn:
+            for i in range(9):
+                await conn.execute("INSERT INTO brain_flags (kind, text, entry_ids) VALUES ('loose_end', %s, '{}')", (f"Estimate not delivered, version {i}",))
+            ids = [r["id"] for r in await (await conn.execute("SELECT id FROM brain_flags ORDER BY id")).fetchall()]
+            fake.connect_answer = {"keep": [{"id": ids[0], "severity": 3, "text": "Estimate still not delivered."},
+                                            {"id": ids[1], "severity": 1, "text": "Minor thing."}]}
+            assert await brain_api.app.state.brain.triage_flags(c, conn) is True
+            flags = await brain_mod.open_flags(conn)
+            assert [(f["id"], f["severity"]) for f in flags] == [(ids[0], 3), (ids[1], 1)]
+            # Nothing new to triage, so no second call.
+            assert await brain_api.app.state.brain.triage_flags(c, conn) is False
+            return ids
+
+    ids = brain_api.portal.call(seed_and_triage) if hasattr(brain_api, "portal") else asyncio.run(seed_and_triage())
+    r = brain_api.post(f"/api/clients/acme/flags/{ids[0]}/dismiss", json={"reason": "Sent on Friday"}, headers=auth(tok))
+    assert r.status_code == 200
+    assert brain_api.post(f"/api/clients/acme/flags/{ids[0]}/dismiss", headers=auth(tok)).status_code == 404
+
+    async def after():
+        db = brain_api.app.state.db
+        c = await store.resolve_client(db, "acme", None)
+        async with db.client(c["db_name"]) as conn:
+            return await brain_mod.open_flags(conn), await brain_mod.dismissed_flags(conn)
+
+    open_now, dismissed = brain_api.portal.call(after) if hasattr(brain_api, "portal") else asyncio.run(after())
+    assert [f["id"] for f in open_now] == [ids[1]]
+    assert dismissed[0]["text"] == "Estimate still not delivered." and dismissed[0]["dismiss_reason"] == "Sent on Friday"
+    # The next connect is told what the team dismissed.
+    brain_api.patch(f"/api/clients/acme/entries/{a['id']}", json={"summary": "Changed."}, headers=auth(tok))
+    fake.connect_answer = {"links": [], "tags": [], "entities": {"people": [], "tests": [], "products": [], "competitors": []}, "flags": []}
+    brain_api.post("/api/brain/run", headers=admin_headers())
+    assert "Estimate still not delivered. (why: Sent on Friday)" in fake.calls[-1]["messages"][0]["content"]

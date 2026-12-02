@@ -15,7 +15,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from . import __version__, brain as brain_mod, oauth, render, store
+from . import __version__, brain as brain_mod, health as health_mod, oauth, render, store
 from .auth import Authenticator, MCPAuth, MCPRouter, Principal, bearer
 from .config import Settings
 from .db import Database
@@ -44,7 +44,9 @@ def create_app(settings: Settings | None = None, attention_lab_transport=None, b
         log.warning("PACER_BASE_ADMIN_TOKEN is short; use a long random string.")
     db = Database(settings)
     authenticator = Authenticator(db)
-    mcp = build_mcp(db)
+    brain = brain_mod.Brain(db, settings, brain_client)
+    monitor = health_mod.Monitor(db, brain, settings.alert_webhook)
+    mcp = build_mcp(db, brain)
     # Stateless + JSON responses: every MCP request stands alone, so redeploys
     # and restarts never strand a session, and no sticky routing is needed.
     mcp_app = mcp.streamable_http_app(streamable_http_path="/mcp", stateless_http=True, json_response=True, host="0.0.0.0")
@@ -53,15 +55,15 @@ def create_app(settings: Settings | None = None, attention_lab_transport=None, b
         streamable_http_path="/heatmap/mcp", stateless_http=True, json_response=True, host="0.0.0.0"
     )
 
-    brain = brain_mod.Brain(db, settings, brain_client)
-
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await db.open()
         if brain_client is None:  # tests drive the brain by hand
             brain.start()
+            monitor.start()
         async with mcp.session_manager.run(), heatmap.session_manager.run():
             yield
+        await monitor.stop()
         await brain.stop()
         await db.close()
 
@@ -343,6 +345,7 @@ def create_app(settings: Settings | None = None, attention_lab_transport=None, b
             "configured": brain.configured,
             "enabled": settings_.get("brain_enabled", True),
             "model": brain.model,
+            "paused": await brain.paused(),
             "month_spend_usd": round(await brain.month_spend(), 2),
             "monthly_budget_usd": settings_.get("brain_monthly_budget_usd"),
             "clients": backlog,
@@ -352,7 +355,21 @@ def create_app(settings: Settings | None = None, attention_lab_transport=None, b
     async def brain_run(_: Admin, picture: bool = False) -> dict:
         if not brain.configured:
             raise HTTPException(409, "The brain isn't configured: set ANTHROPIC_API_KEY on the service.")
-        return await brain.tick(force_picture=picture)
+        return await brain.tick(force_picture=picture, force=True)
+
+    @app.get("/api/health/report")
+    async def health_report(who: Reader) -> dict:
+        """Whether sources are being read, approvals are moving and the analysis is running."""
+        return await health_mod.report(db, brain, who.allowed)
+
+    @app.post("/api/clients/{client}/flags/{flag_id}/dismiss")
+    async def dismiss_flag(client: str, flag_id: int, who: Writer, body: dict | None = None) -> dict:
+        c = await client_or_404(client, who, write=True)
+        try:
+            async with db.client(c["db_name"]) as conn:
+                return await brain_mod.dismiss_flag(conn, flag_id, who.label, (body or {}).get("reason", ""))
+        except store.NotFound as exc:
+            raise HTTPException(404, str(exc)) from exc
 
     @app.get("/api/settings")
     async def get_settings_(_: Reader) -> dict:
